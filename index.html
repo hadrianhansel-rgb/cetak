@@ -25,6 +25,8 @@
   .copies{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;background:#E9E4DA;border-radius:12px;padding:12px}
   .rcpt{background:#fff;color:#111;font:12px/1.4 "Courier New",ui-monospace,monospace;white-space:pre;padding:10px 1ch 14px;box-shadow:0 2px 6px rgba(0,0,0,.15)}
   .rcpt .c{text-align:center}.rcpt .b{font-weight:700}.rcpt .big{font-size:2em;line-height:1.2;font-weight:700}
+  .rcpt.done{opacity:.35}.rcpt.now{outline:3px solid var(--red);outline-offset:3px}
+  .main.next{background:var(--ink);color:#FFE81A}
   .hide{display:none!important}
   label{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px}
   select{font:inherit;padding:6px 8px;border:1.5px solid var(--line);border-radius:8px;background:#fff}
@@ -40,6 +42,7 @@
     <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">
       <button class="main" id="btnPrint">Hubungkan printer &amp; cetak</button>
       <div class="msg hide" id="msg"></div>
+      <button class="main next hide" id="btnNext">Lanjut cetak</button>
       <div class="row hide" id="doneRow"><button class="ghost" id="btnAgain">Cetak ulang</button><button class="main" id="btnBack">Kembali</button></div>
       <button class="ghost hide" id="btnDialog">Cetak lewat dialog browser</button>
     </div>
@@ -69,9 +72,12 @@
   try { var saved = localStorage.getItem('copies'); if (saved) $('selCopies').value = saved; } catch (e) { }
   $('selCopies').onchange = function () { try { localStorage.setItem('copies', this.value); } catch (e) { } draw(); };
   function copies() { return job.copies.slice(0, Number($('selCopies').value) || 2); }
+  var NAMES = ['pelanggan', 'dapur'];
+  function copyName(i) { return 'Lembar ' + (i + 1) + '/' + copies().length + (NAMES[i] ? ' (' + NAMES[i] + ')' : ''); }
+  var next = 0; // copies are printed one at a time; the user taps "Lanjut" between them
   function draw() {
-    $('copies').innerHTML = copies().map(function (c) {
-      return '<div class="rcpt" style="width:' + (job.w + 2) + 'ch">' + c.map(function (l) {
+    $('copies').innerHTML = copies().map(function (c, i) {
+      return '<div class="rcpt' + (i < next ? ' done' : i === next && copies().length > 1 ? ' now' : '') + '" style=""width:' + (job.w + 2) + 'ch">' + c.map(function (l) {
         return '<div class="' + (l.c ? 'c ' : '') + (l.b ? 'b ' : '') + (l.big ? 'big' : '') + '">' + (esc(l.t) || '&nbsp;') + '</div>';
       }).join('') + '</div>';
     }).join('');
@@ -126,31 +132,48 @@
     }
     return next();
   }
+  function withTimeout(p, ms) {
+    return Promise.race([p, new Promise(function (_, no) { setTimeout(function () { no({ pick: true }); }, ms); })]);
+  }
   function printNow(pick) {
-    $('btnPrint').disabled = true; msg('', '');
+    $('btnPrint').disabled = true; $('btnNext').disabled = true; msg('', '');
     var start;
     if (device && device.gatt && device.gatt.connected && chr) start = Promise.resolve();
     else if (pick) start = navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES }).then(connect);
-    else start = navigator.bluetooth.getDevices ? navigator.bluetooth.getDevices().then(function (ds) {
+    else start = navigator.bluetooth.getDevices ? withTimeout(navigator.bluetooth.getDevices().then(function (ds) {
       if (!ds.length) throw { pick: true };
       return connect(ds[0]);
-    }) : Promise.reject({ pick: true });
-    return start.then(function () { return send(escpos(copies())); }).then(function () {
+    }), 10000) : Promise.reject({ pick: true });
+    var all = copies(), i = next;
+    return start.then(function () { return send(escpos([all[i]])); }).then(function () {
+      next = i + 1; draw();
+      $('btnPrint').classList.add('hide'); $('btnNext').disabled = false;
+      if (next < all.length) {
+        setState('ok', 'Terhubung: ' + (device.name || 'printer'), 'Menunggu lembar berikutnya');
+        msg('ok', copyName(i) + ' tercetak. Sobek kertasnya, lalu tekan Lanjut.');
+        $('btnNext').textContent = '▶ Lanjut cetak ' + copyName(next);
+        $('btnNext').classList.remove('hide');
+        return;
+      }
+      $('btnNext').classList.add('hide');
       setState('ok', 'Terhubung: ' + (device.name || 'printer'), 'Siap untuk pesanan berikutnya');
-      msg('ok', copies().length + ' lembar tercetak.');
-      $('btnPrint').classList.add('hide'); $('doneRow').classList.remove('hide');
+      msg('ok', all.length + ' lembar tercetak.');
+      $('doneRow').classList.remove('hide');
       if (window.opener) setTimeout(function () { try { window.close(); } catch (e) { } }, 3000);
     }).catch(function (e) {
-      $('btnPrint').disabled = false;
+      $('btnPrint').disabled = false; $('btnNext').disabled = false;
       if (e && e.pick) { setState('', 'Printer belum terhubung', 'Tekan tombol untuk memilih printer'); return; }
       setState('', 'Gagal mencetak', '');
+      if (next > 0) { $('btnNext').classList.remove('hide'); $('btnPrint').classList.add('hide'); }
       msg('bad', (e && e.name === 'NotFoundError') ? 'Tidak ada printer dipilih.' : 'Gagal: ' + (e && e.message ? e.message : e) + '. Pastikan printer menyala dan dekat.');
       $('btnDialog').classList.remove('hide');
     });
   }
   $('btnDialog').onclick = function () { window.print(); };
   $('btnBack').onclick = function () { try { window.close(); } catch (e) { } history.back(); };
-  $('btnAgain').onclick = function () { $('doneRow').classList.add('hide'); $('btnPrint').classList.remove('hide'); printNow(false); };
+  $('btnAgain').onclick = function () { next = 0; draw(); $('doneRow').classList.add('hide'); $('btnPrint').classList.remove('hide'); printNow(false); };
+  $('btnNext').onclick = function () { printNow(false); };
+  $('selCopies').addEventListener('change', function () { if (next >= copies().length) { next = copies().length; $('btnNext').classList.add('hide'); } });
   if (!navigator.bluetooth) {
     setState('', 'Browser ini tidak mendukung Bluetooth', 'Pakai Chrome (Android) atau Chrome/Edge (laptop). iPhone tidak bisa.');
     $('btnPrint').classList.add('hide'); $('btnDialog').classList.remove('hide');
