@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Cetak — Taichan Modus</title>
+<style>
+  :root{--red:#E32B2B;--red-d:#B91C1C;--ink:#2A1F14;--line:#ECE6DC;--bg:#FFFBEA;--ok:#166534;--ok-l:#DCFCE7;--warn:#9A5B00;--warn-l:#FFF4D6}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  header{background:var(--ink);color:#FFE81A;padding:14px 16px;font-weight:800;font-size:17px}
+  main{max-width:520px;margin:0 auto;padding:14px;display:flex;flex-direction:column;gap:12px}
+  .card{background:#fff;border-radius:14px;padding:14px;box-shadow:0 1px 2px rgba(42,31,20,.06)}
+  .st{display:flex;gap:10px;align-items:center}
+  .dot{width:14px;height:14px;border-radius:50%;background:var(--red-d);flex:none}
+  .dot.busy{background:#F59E0B}.dot.ok{background:var(--ok)}
+  button{font:inherit;cursor:pointer;border-radius:12px;min-height:50px;padding:0 16px;font-weight:800;border:0}
+  .main{background:var(--red);color:#fff;width:100%}
+  .ghost{background:#fff;border:1.5px solid var(--line);color:var(--ink)}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .msg{border-radius:10px;padding:10px 12px;font-weight:600}
+  .msg.ok{background:var(--ok-l);color:var(--ok)}.msg.bad{background:#FDE7E7;color:var(--red-d)}.msg.warn{background:var(--warn-l);color:var(--warn)}
+  .muted{color:#4A3D30;font-size:13px}
+  .copies{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;background:#E9E4DA;border-radius:12px;padding:12px}
+  .rcpt{background:#fff;color:#111;font:12px/1.4 "Courier New",ui-monospace,monospace;white-space:pre;padding:10px 1ch 14px;box-shadow:0 2px 6px rgba(0,0,0,.15)}
+  .rcpt .c{text-align:center}.rcpt .b{font-weight:700}.rcpt .big{font-size:2em;line-height:1.2;font-weight:700}
+  .hide{display:none!important}
+  label{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px}
+  select{font:inherit;padding:6px 8px;border:1.5px solid var(--line);border-radius:8px;background:#fff}
+  @media print{header,.noprint{display:none!important}body{background:#fff}main{padding:0}.copies{background:none;padding:0;display:block}
+    .rcpt{box-shadow:none;margin:0 auto;page-break-after:always}}
+</style>
+</head>
+<body>
+<header id="title">🖨️ Cetak</header>
+<main>
+  <section class="card noprint">
+    <div class="st"><div class="dot" id="dot"></div><div><b id="stTitle">Printer belum terhubung</b><div class="muted" id="stSub">Pilih printer Bluetooth sekali per sesi</div></div></div>
+    <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">
+      <button class="main" id="btnPrint">Hubungkan printer &amp; cetak</button>
+      <div class="msg hide" id="msg"></div>
+      <div class="row hide" id="doneRow"><button class="ghost" id="btnAgain">Cetak ulang</button><button class="main" id="btnBack">Kembali</button></div>
+      <button class="ghost hide" id="btnDialog">Cetak lewat dialog browser</button>
+    </div>
+  </section>
+  <section class="card noprint">
+    <label>Jumlah lembar <select id="selCopies"><option value="2">2 (pelanggan + dapur)</option><option value="1">1 (pelanggan saja)</option></select></label>
+    <p class="muted" style="margin:10px 0 0">Bisa dipakai di Chrome Android dan Chrome/Edge di laptop/PC yang punya Bluetooth. Printer harus mendukung Bluetooth Low Energy (BLE).</p>
+  </section>
+  <section class="copies" id="copies"></section>
+</main>
+<script>
+(function () {
+  'use strict';
+  // ---- job from the URL (#j=base64url JSON), made by the Rekap app ----
+  function b64dec(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return decodeURIComponent(escape(atob(s))); }
+  var job = null;
+  try { var m = /[#&]j=([^&]+)/.exec(location.hash); if (m) job = JSON.parse(b64dec(m[1])); } catch (e) { job = null; }
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function setState(kind, title, sub) { $('dot').className = 'dot ' + (kind || ''); $('stTitle').textContent = title; $('stSub').textContent = sub || ''; }
+  function msg(kind, text) { var el = $('msg'); el.className = 'msg ' + kind + (text ? '' : ' hide'); el.textContent = text || ''; }
+  if (!job || !job.copies) {
+    setState('', 'Tidak ada data cetak', 'Buka halaman ini dari tombol Cetak di aplikasi Rekap.');
+    $('btnPrint').classList.add('hide'); return;
+  }
+  document.title = 'Cetak ' + job.title; $('title').textContent = '🖨️ Cetak ' + job.title;
+  try { var saved = localStorage.getItem('copies'); if (saved) $('selCopies').value = saved; } catch (e) { }
+  $('selCopies').onchange = function () { try { localStorage.setItem('copies', this.value); } catch (e) { } draw(); };
+  function copies() { return job.copies.slice(0, Number($('selCopies').value) || 2); }
+  function draw() {
+    $('copies').innerHTML = copies().map(function (c) {
+      return '<div class="rcpt" style="width:' + (job.w + 2) + 'ch">' + c.map(function (l) {
+        return '<div class="' + (l.c ? 'c ' : '') + (l.b ? 'b ' : '') + (l.big ? 'big' : '') + '">' + (esc(l.t) || '&nbsp;') + '</div>';
+      }).join('') + '</div>';
+    }).join('');
+  }
+  draw();
+
+  // ---- ESC/POS ----
+  function ascii(s) { return String(s).normalize ? String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[·•]/g, '-').replace(/[^\x20-\x7E]/g, '?') : String(s); }
+  function escpos(list) {
+    var b = [0x1B, 0x40];
+    list.forEach(function (c, i) {
+      c.forEach(function (l) {
+        b.push(0x1B, 0x61, l.c ? 1 : 0, 0x1B, 0x45, l.b || l.big ? 1 : 0, 0x1D, 0x21, l.big ? 0x11 : 0x00);
+        var t = ascii(l.t);
+        for (var k = 0; k < t.length; k++) b.push(t.charCodeAt(k));
+        b.push(0x0A);
+      });
+      b.push(0x1B, 0x45, 0, 0x1D, 0x21, 0, 0x1B, 0x61, 0, 0x1B, 0x64, 4, 0x1D, 0x56, 0x42, 0x00); // feed + cut (ignored if no cutter)
+    });
+    return new Uint8Array(b);
+  }
+
+  // ---- Web Bluetooth ----
+  var SERVICES = ['000018f0-0000-1000-8000-00805f9b34fb', 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '0000ff00-0000-1000-8000-00805f9b34fb',
+    '49535343-fe7d-4ae5-8fa9-9fafd205e455', '0000fee7-0000-1000-8000-00805f9b34fb', '0000ae30-0000-1000-8000-00805f9b34fb'];
+  var device = null, chr = null;
+  function findChar(server) {
+    return server.getPrimaryServices().then(function (svcs) {
+      var tries = svcs.map(function (s) { return s.getCharacteristics().catch(function () { return []; }); });
+      return Promise.all(tries).then(function (lists) {
+        var all = [].concat.apply([], lists);
+        var c = all.filter(function (x) { return x.properties.writeWithoutResponse; })[0] || all.filter(function (x) { return x.properties.write; })[0];
+        if (!c) throw new Error('Printer tidak punya jalur tulis yang dikenal.');
+        return c;
+      });
+    });
+  }
+  function connect(dev) {
+    device = dev;
+    setState('busy', 'Menghubungkan: ' + (dev.name || 'printer'), '');
+    return dev.gatt.connect().then(findChar).then(function (c) { chr = c; setState('ok', 'Terhubung: ' + (dev.name || 'printer'), 'Mengirim ke printer…'); });
+  }
+  function send(bytes) {
+    var size = 100, i = 0;
+    function write(part) { return chr.properties.writeWithoutResponse && chr.writeValueWithoutResponse ? chr.writeValueWithoutResponse(part) : chr.writeValue(part); }
+    function next() {
+      if (i >= bytes.length) return Promise.resolve();
+      var part = bytes.slice(i, i + size);
+      return write(part).then(function () { i += part.length; return new Promise(function (r) { setTimeout(r, 15); }); }, function (e) {
+        if (size > 20) { size = 20; return null; } throw e;
+      }).then(next);
+    }
+    return next();
+  }
+  function printNow(pick) {
+    $('btnPrint').disabled = true; msg('', '');
+    var start;
+    if (device && device.gatt && device.gatt.connected && chr) start = Promise.resolve();
+    else if (pick) start = navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES }).then(connect);
+    else start = navigator.bluetooth.getDevices ? navigator.bluetooth.getDevices().then(function (ds) {
+      if (!ds.length) throw { pick: true };
+      return connect(ds[0]);
+    }) : Promise.reject({ pick: true });
+    return start.then(function () { return send(escpos(copies())); }).then(function () {
+      setState('ok', 'Terhubung: ' + (device.name || 'printer'), 'Siap untuk pesanan berikutnya');
+      msg('ok', copies().length + ' lembar tercetak.');
+      $('btnPrint').classList.add('hide'); $('doneRow').classList.remove('hide');
+      if (window.opener) setTimeout(function () { try { window.close(); } catch (e) { } }, 3000);
+    }).catch(function (e) {
+      $('btnPrint').disabled = false;
+      if (e && e.pick) { setState('', 'Printer belum terhubung', 'Tekan tombol untuk memilih printer'); return; }
+      setState('', 'Gagal mencetak', '');
+      msg('bad', (e && e.name === 'NotFoundError') ? 'Tidak ada printer dipilih.' : 'Gagal: ' + (e && e.message ? e.message : e) + '. Pastikan printer menyala dan dekat.');
+      $('btnDialog').classList.remove('hide');
+    });
+  }
+  $('btnDialog').onclick = function () { window.print(); };
+  $('btnBack').onclick = function () { try { window.close(); } catch (e) { } history.back(); };
+  $('btnAgain').onclick = function () { $('doneRow').classList.add('hide'); $('btnPrint').classList.remove('hide'); printNow(false); };
+  if (!navigator.bluetooth) {
+    setState('', 'Browser ini tidak mendukung Bluetooth', 'Pakai Chrome (Android) atau Chrome/Edge (laptop). iPhone tidak bisa.');
+    $('btnPrint').classList.add('hide'); $('btnDialog').classList.remove('hide');
+    return;
+  }
+  $('btnPrint').onclick = function () { printNow(true); };
+  // a printer chosen before (Chrome remembers it): print straight away
+  if (navigator.bluetooth.getDevices) printNow(false);
+})();
+</script>
+</body>
+</html>
